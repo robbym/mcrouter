@@ -1,0 +1,15 @@
+# config.toml
+[proxy]
+listen_address = "0.0.0.0:25565"
+handshake_timeout_secs = 5
+
+# Default backend if no match is found
+default_backend = "127.0.0.1:30000"
+
+# Server mappings
+# Maps server_address field from Minecraft handshake to backend address
+[backends]
+"lobby" = "127.0.0.1:30000"
+"survival" = "127.0.0.1:30001"
+"creative" = "127.0.0.1:30002"
+"minigames" = "127.0.0.1:30003"
