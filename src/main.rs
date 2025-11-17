@@ -1,8 +1,7 @@
 // main.rs
-use anyhow::{Context, Result};
+use anyhow::{Context, Error, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::ffi::CStr;
 use std::fs;
 use std::net::SocketAddr;
 use std::ops::Shl;
@@ -19,7 +18,6 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 struct ProxyConfig {
     listen_address: String,
     handshake_timeout_secs: u64,
-    default_backend: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -169,41 +167,45 @@ struct Handshake {
 }
 
 impl Handshake {
-    pub fn from_bytes(buf: &[u8]) -> Handshake {
+    pub fn from_bytes(buf: &[u8]) -> Result<Handshake> {
         let mut index = 0;
 
-        let (packet_length, size) = dbg!(Self::read_varint(&buf[index..]));
+        let (_packet_length, size) = Self::read_varint(&buf[index..]);
         index += size;
 
         let packet_id = buf[index];
         index += 1;
 
-        let (protocol_version, size) = dbg!(Self::read_varint(&buf[index..]));
+        if packet_id != 0x00 {
+            return Err(Error::msg("Packet ID != 0x00"));
+        }
+
+        let (protocol_version, size) = Self::read_varint(&buf[index..]);
         index += size;
 
-        let (server_address_size, size) = dbg!(Self::read_varint(&buf[index..]));
+        let (server_address_size, size) = Self::read_varint(&buf[index..]);
         index += size;
 
-        let server_address =
-            CStr::from_bytes_until_nul(&buf[index..(index + server_address_size as usize)])
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_string();
+
+        let address = &buf[index..(index + server_address_size as usize)];
+        let server_address = if let Some(i) = address.iter().position(|x| *x == 0) {
+            String::from_utf8(address[..i].to_vec()).unwrap()
+        } else {
+            String::from_utf8(address.to_vec()).unwrap()
+        };
         index += server_address_size as usize;
 
         let server_port = u16::from_be_bytes([buf[index], buf[index + 1]]);
         index += 2;
 
-        let (next_state, size) = Self::read_varint(&buf[index..]);
-        index += size;
+        let (next_state, _size) = Self::read_varint(&buf[index..]);
 
-        Handshake {
+        Ok(Handshake {
             protocol_version,
             server_address,
             server_port,
             next_state,
-        }
+        })
     }
 
     fn read_varint(buf: &[u8]) -> (u64, usize) {
@@ -242,7 +244,7 @@ async fn handle_connection(
     }
 
     let handshake_bytes = &handshake_buf[..handshake_data];
-    let handshake = Handshake::from_bytes(handshake_bytes);
+    let handshake = Handshake::from_bytes(handshake_bytes)?;
 
     info!(
         "Handshake from {}: protocol={}, address='{}', port={}, next_state={}",
@@ -268,6 +270,7 @@ async fn handle_connection(
     proxy_streams(client_stream, backend_stream).await?;
 
     info!("Connection from {} closed", client_addr);
+    
     Ok(())
 }
 
@@ -281,12 +284,8 @@ fn select_backend(handshake: &Handshake, config: &Config) -> Result<String> {
         return Ok(backend.clone());
     }
 
-    // Fall back to default backend
-    warn!(
-        "No mapping found for '{}', using default backend: {}",
-        handshake.server_address, config.proxy.default_backend
-    );
-    Ok(config.proxy.default_backend.clone())
+    return Err(Error::msg(format!("No mapping found for '{}'", handshake.server_address)));
+    
 }
 
 async fn proxy_streams(mut client_stream: TcpStream, mut backend_stream: TcpStream) -> Result<()> {
